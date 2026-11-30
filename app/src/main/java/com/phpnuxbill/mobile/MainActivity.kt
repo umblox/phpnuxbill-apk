@@ -30,6 +30,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.phpnuxbill.mobile.core.auth.AdminLevel
 import com.phpnuxbill.mobile.core.auth.AdminRolePolicy
+import com.phpnuxbill.mobile.core.datastore.DataStoreSessionStorage
 import com.phpnuxbill.mobile.core.di.AppContainer
 import com.phpnuxbill.mobile.core.i18n.AppLanguage
 import com.phpnuxbill.mobile.core.i18n.LocalAppStrings
@@ -102,14 +103,37 @@ class MainActivity : ComponentActivity() {
                 val activeLang = AppLanguage.fromCode(session.languageCode)
                 val strings = remember(activeLang) { getStringsForLanguage(activeLang) }
 
+                val isCustomerOnlyBuild = BuildConfig.IS_CUSTOMER_ONLY
+                val lockedServerUrl = remember {
+                    DataStoreSessionStorage.normalizeServerUrl(BuildConfig.DEFAULT_SERVER_URL)
+                }
+                val isMismatchedLockedServer = BuildConfig.LOCK_SERVER_URL &&
+                    lockedServerUrl.isNotBlank() &&
+                    session.isLoggedIn &&
+                    !DataStoreSessionStorage.normalizeServerUrl(session.activeServerUrl)
+                        .equals(lockedServerUrl, ignoreCase = true)
+
+                // Pastikan APK Pelanggan tidak pernah bisa masuk ke shell Admin ataupun server lain
+                val isDisallowedSession = (isCustomerOnlyBuild && session.isLoggedIn && session.role != UserRole.CUSTOMER) ||
+                    isMismatchedLockedServer
+
+                LaunchedEffect(isDisallowedSession) {
+                    if (isDisallowedSession) {
+                        authViewModel.onLogout()
+                    }
+                }
+
                 // Selaras PHPNuxBill resmi: layar Maintenance hanya menahan Pelanggan & login Pelanggan,
                 // sementara seluruh 5 level Admin/Staf tetap beroperasi penuh.
                 val showCustomerMaintenance = maintenanceInfo != null &&
-                    (!session.isLoggedIn || session.role == UserRole.CUSTOMER)
+                    (!session.isLoggedIn || session.role == UserRole.CUSTOMER || isCustomerOnlyBuild)
 
                 CompositionLocalProvider(LocalAppStrings provides strings) {
                     PHPNuxBillTheme(themeMode = session.themeMode) {
                         when {
+                            isDisallowedSession -> {
+                                AppStartupSplashScreen()
+                            }
                             showCustomerMaintenance -> {
                                 CustomerMaintenanceScreen(
                                     maintenance = maintenanceInfo!!,
@@ -131,7 +155,7 @@ class MainActivity : ComponentActivity() {
                             !session.isLoggedIn -> {
                                 LoginScreen(viewModel = authViewModel)
                             }
-                            session.role == UserRole.CUSTOMER -> {
+                            session.role == UserRole.CUSTOMER || isCustomerOnlyBuild -> {
                                 val portalVm: CustomerPortalViewModel = viewModel(
                                     key = "portal_${session.activeServerUrl}_${session.token}",
                                     factory = CustomerPortalViewModel.Factory(
