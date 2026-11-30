@@ -43,7 +43,7 @@ val appVersionName = "$vMajor.$vMinor.$vPatch"
 val appVersionCode = vCode
 
 // =========================================================================
-// KONFIGURASI SIGNING & ENVIRONMENT BRANDING (GitHub Env + keystore.properties)
+// KONFIGURASI SIGNING & ENVIRONMENT BRANDING (GitHub Secrets/Env + keystore.properties)
 // =========================================================================
 val keystorePropertiesFile = listOf(
     file("keystore.properties"),
@@ -67,15 +67,18 @@ fun sanitizeManifestLabel(raw: String?, fallback: String): String {
     return cleaned.ifBlank { fallback }.take(40)
 }
 
+// Tidak ada URL server yang di-hardcode di repo; murni dibaca dari GitHub Secret / Env / keystore.properties lokal
 val resolvedDefaultServerUrl = (
     System.getenv("DEFAULT_SERVER_URL")?.takeIf { it.isNotBlank() }
         ?: acsProps["defaultServerUrl"]?.takeIf { it.isNotBlank() }
-        ?: "https://phpnuxbill.arneta.biz.id"
+        ?: ""
     ).trim().trimEnd('/')
 
 val escapedDefaultServerUrl = resolvedDefaultServerUrl
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")
+
+val lockCustomerServerUrl = resolvedDefaultServerUrl.isNotBlank()
 
 val resolvedAdminAppLabel = sanitizeManifestLabel(
     System.getenv("ADMIN_APP_LABEL")?.takeIf { it.isNotBlank() } ?: acsProps["adminAppLabel"],
@@ -118,7 +121,7 @@ android {
             applicationIdSuffix = ".customer"
             // Package ID menjadi com.phpnuxbill.mobile.customer (.customer.debug) agar bisa berdampingan
             buildConfigField("boolean", "IS_CUSTOMER_ONLY", "true")
-            buildConfigField("boolean", "LOCK_SERVER_URL", "true")
+            buildConfigField("boolean", "LOCK_SERVER_URL", lockCustomerServerUrl.toString())
             buildConfigField("String", "DEFAULT_SERVER_URL", "\"$escapedDefaultServerUrl\"")
             manifestPlaceholders["appLabel"] = resolvedCustomerAppLabel
         }
