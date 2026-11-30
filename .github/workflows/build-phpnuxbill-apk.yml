@@ -79,22 +79,28 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Resolve Environment Server URL & Auto-Fetch Customer Branding from Web
+      - name: Resolve Environment Server URL (Secret Only) & Auto-Fetch Customer Branding
         env:
           APP_EDITION: ${{ inputs.app_edition || 'both' }}
           INPUT_SERVER_URL: ${{ inputs.server_url_override }}
           SECRET_SERVER_URL: ${{ secrets.DEFAULT_SERVER_URL }}
         run: |
-          RAW_URL="${INPUT_SERVER_URL:-${SECRET_SERVER_URL:-https://phpnuxbill.arneta.biz.id}}"
+          RAW_URL="${INPUT_SERVER_URL:-${SECRET_SERVER_URL}}"
           CLEAN_URL=$(echo "$RAW_URL" | tr -d '\r\n ' | sed 's:/*$::')
+
+          if [ -z "$CLEAN_URL" ] && { [ "$APP_EDITION" = "customer" ] || [ "$APP_EDITION" = "both" ]; }; then
+            echo "::error::Secret DEFAULT_SERVER_URL belum disetel! Tambahkan di Settings -> Secrets and variables -> Actions (atau isi input server_url_override)."
+            exit 1
+          fi
+
           echo "DEFAULT_SERVER_URL=${CLEAN_URL}" >> "$GITHUB_ENV"
           echo "ADMIN_APP_LABEL=Admin PHPNuxBill" >> "$GITHUB_ENV"
 
           CUSTOMER_LABEL="Billing Pelanggan"
           WEB_LOGO_URL=""
 
-          if [ "$APP_EDITION" = "customer" ] || [ "$APP_EDITION" = "both" ]; then
-            echo "==> Mengambil metadata branding (Nama Perusahaan & Logo) dari ${CLEAN_URL} ..."
+          if [ -n "$CLEAN_URL" ] && { [ "$APP_EDITION" = "customer" ] || [ "$APP_EDITION" = "both" ]; }; then
+            echo "==> Mengambil metadata branding (Nama Perusahaan & Logo) dari server secret..."
             API_JSON=$(curl -4 -fsSL --max-time 12 "${CLEAN_URL}/system/api.php?r=plugin/mobile_api&action=index" 2>/dev/null || true)
             if [ -z "$API_JSON" ] || ! echo "$API_JSON" | grep -q '"company_name"'; then
               API_JSON=$(curl -4 -fsSL --max-time 12 "${CLEAN_URL}/index.php?_route=plugin/mobile_api&action=index" 2>/dev/null || true)
@@ -128,10 +134,13 @@ jobs:
 
           echo "CUSTOMER_APP_LABEL=${CUSTOMER_LABEL}" >> "$GITHUB_ENV"
           echo "WEB_CUSTOMER_LOGO_URL=${WEB_LOGO_URL}" >> "$GITHUB_ENV"
-          echo "==> DEFAULT_SERVER_URL=${CLEAN_URL}"
+          if [ -n "$CLEAN_URL" ]; then
+            echo "==> DEFAULT_SERVER_URL: terkonfigurasi dari GitHub Secret / Input"
+          else
+            echo "==> DEFAULT_SERVER_URL: kosong (mode Admin multi-server manual)"
+          fi
           echo "==> ADMIN_APP_LABEL=Admin PHPNuxBill"
           echo "==> CUSTOMER_APP_LABEL=${CUSTOMER_LABEL}"
-          echo "==> WEB_CUSTOMER_LOGO_URL=${WEB_LOGO_URL:-<fallback repo icon>}"
 
       - name: Auto-Generate App Icons (Main Admin Icon + Auto Web Logo for Customer)
         run: |
@@ -258,7 +267,7 @@ jobs:
           </resources>
           EOF
             else
-              echo "==> Gagal mengunduh/membaca logo web ($WEB_CUSTOMER_LOGO_URL); flavor customer memakai ikon bawaan."
+              echo "==> Gagal mengunduh/membaca logo web; flavor customer memakai ikon bawaan."
             fi
           fi
 
