@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import okhttp3.Dns
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -22,6 +23,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -57,12 +60,22 @@ class OkHttpMobileApiClient(
     val gson: Gson = Gson()
 ) : NetworkGateway {
 
+    private val ipv4FirstDns = object : Dns {
+    override fun lookup(hostname: String): List<InetAddress> {
+        val all = Dns.SYSTEM.lookup(hostname)
+        val ipv4 = all.filterIsInstance<Inet4Address>()
+        val others = all.filterNot { it is Inet4Address }
+        return if (ipv4.isNotEmpty()) ipv4 + others else all
+    }
+}
+
     private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
-        .writeTimeout(25, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .build()
+    .dns(ipv4FirstDns)
+    .connectTimeout(15, TimeUnit.SECONDS)
+    .readTimeout(35, TimeUnit.SECONDS)
+    .writeTimeout(25, TimeUnit.SECONDS)
+    .retryOnConnectionFailure(true)
+    .build()
 
     // Thread-safe set untuk server yang mengaktifkan .htaccess_firewall agar langsung memakai ?_route=
     private val firewallFallbackHosts: MutableSet<String> = ConcurrentHashMap.newKeySet()
