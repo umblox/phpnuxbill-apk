@@ -24,8 +24,9 @@ var vCode = versionProps.getProperty("VERSION_CODE", "1").toInt()
 val isReleaseBuild = gradle.startParameter.taskNames.any {
     it.contains("Release", ignoreCase = true)
 }
+val skipVersionBump = System.getenv("SKIP_VERSION_BUMP")?.equals("true", ignoreCase = true) == true
 
-if (isReleaseBuild) {
+if (isReleaseBuild && !skipVersionBump) {
     vCode += 1
     vPatch += 1
     versionProps.setProperty("VERSION_MAJOR", vMajor.toString())
@@ -41,6 +42,50 @@ if (isReleaseBuild) {
 val appVersionName = "$vMajor.$vMinor.$vPatch"
 val appVersionCode = vCode
 
+// =========================================================================
+// KONFIGURASI SIGNING & ENVIRONMENT BRANDING (GitHub Env + keystore.properties)
+// =========================================================================
+val keystorePropertiesFile = listOf(
+    file("keystore.properties"),
+    rootProject.file("keystore.properties")
+).firstOrNull { it.exists() }
+
+val acsProps = if (keystorePropertiesFile != null) {
+    keystorePropertiesFile.readLines()
+        .filter { line -> !line.trimStart().startsWith("#") && '=' in line }
+        .associate { it.substringBefore('=').trim() to it.substringAfter('=').trim() }
+} else emptyMap()
+
+fun sanitizeManifestLabel(raw: String?, fallback: String): String {
+    val cleaned = raw.orEmpty()
+        .replace(Regex("[\\r\\n\\t]+"), " ")
+        .replace(Regex("&(?!(amp|lt|gt|quot|apos);)"), "&")
+        .replace("<", "")
+        .replace(">", "")
+        .replace("\"", "")
+        .trim()
+    return cleaned.ifBlank { fallback }.take(40)
+}
+
+val resolvedDefaultServerUrl = (
+    System.getenv("DEFAULT_SERVER_URL")?.takeIf { it.isNotBlank() }
+        ?: acsProps["defaultServerUrl"]?.takeIf { it.isNotBlank() }
+        ?: "https://phpnuxbill.arneta.biz.id"
+    ).trim().trimEnd('/')
+
+val escapedDefaultServerUrl = resolvedDefaultServerUrl
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
+
+val resolvedAdminAppLabel = sanitizeManifestLabel(
+    System.getenv("ADMIN_APP_LABEL")?.takeIf { it.isNotBlank() } ?: acsProps["adminAppLabel"],
+    "Admin PHPNuxBill"
+)
+val resolvedCustomerAppLabel = sanitizeManifestLabel(
+    System.getenv("CUSTOMER_APP_LABEL")?.takeIf { it.isNotBlank() } ?: acsProps["customerAppLabel"],
+    "Billing Pelanggan"
+)
+
 android {
     namespace = "com.phpnuxbill.mobile"
     compileSdk = 37
@@ -55,6 +100,27 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    flavorDimensions += "appMode"
+    productFlavors {
+        create("admin") {
+            dimension = "appMode"
+            // Package ID tetap com.phpnuxbill.mobile (.debug) agar kompatibel dengan instalasi lama
+            buildConfigField("boolean", "IS_CUSTOMER_ONLY", "false")
+            buildConfigField("boolean", "LOCK_SERVER_URL", "false")
+            buildConfigField("String", "DEFAULT_SERVER_URL", "\"$escapedDefaultServerUrl\"")
+            manifestPlaceholders["appLabel"] = resolvedAdminAppLabel
+        }
+        create("customer") {
+            dimension = "appMode"
+            applicationIdSuffix = ".customer"
+            // Package ID menjadi com.phpnuxbill.mobile.customer (.customer.debug) agar bisa berdampingan
+            buildConfigField("boolean", "IS_CUSTOMER_ONLY", "true")
+            buildConfigField("boolean", "LOCK_SERVER_URL", "true")
+            buildConfigField("String", "DEFAULT_SERVER_URL", "\"$escapedDefaultServerUrl\"")
+            manifestPlaceholders["appLabel"] = resolvedCustomerAppLabel
         }
     }
 
@@ -140,17 +206,6 @@ dependencies {
 }
 
 // ACS_SIGNING_CONFIG_START
-val keystorePropertiesFile = listOf(
-    file("keystore.properties"),
-    rootProject.file("keystore.properties")
-).firstOrNull { it.exists() }
-
-val acsProps = if (keystorePropertiesFile != null) {
-    keystorePropertiesFile.readLines()
-        .filter { line -> !line.trimStart().startsWith("#") && '=' in line }
-        .associate { it.substringBefore('=').trim() to it.substringAfter('=').trim() }
-} else emptyMap()
-
 val resolvedStoreFilePath = System.getenv("SIGNING_STORE_FILE")?.takeIf { it.isNotBlank() }
     ?: acsProps["storeFile"]
 val resolvedStorePassword = System.getenv("SIGNING_STORE_PASSWORD")?.takeIf { it.isNotBlank() }
