@@ -57,16 +57,17 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -77,6 +78,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -92,10 +94,10 @@ import com.phpnuxbill.mobile.core.auth.AdminRolePolicy
 import com.phpnuxbill.mobile.core.i18n.LocalAppStrings
 import com.phpnuxbill.mobile.core.model.UiState
 import com.phpnuxbill.mobile.core.ui.components.AppScreenScaffold
-import com.phpnuxbill.mobile.core.ui.components.BadgeTone
 import com.phpnuxbill.mobile.core.ui.components.ErrorStateView
 import com.phpnuxbill.mobile.core.ui.components.LoadingStateView
-import com.phpnuxbill.mobile.core.ui.components.StatusBadge
+import com.phpnuxbill.mobile.core.ui.components.computeServiceValidity
+import com.phpnuxbill.mobile.core.ui.components.toIndicatorColor
 import com.phpnuxbill.mobile.core.ui.theme.BrandBlue600
 import com.phpnuxbill.mobile.core.ui.theme.BrandNavy900
 import com.phpnuxbill.mobile.core.ui.theme.BrandTeal500
@@ -107,6 +109,7 @@ import com.phpnuxbill.mobile.feature.services.model.PrepaidServiceItem
 import com.phpnuxbill.mobile.feature.services.model.ServiceVoucherLabels
 import com.phpnuxbill.mobile.feature.services.model.ServiceVoucherMetadata
 import kotlinx.coroutines.delay
+import java.util.Locale
 
 @Composable
 fun ActiveCustomerDetailScreen(
@@ -143,6 +146,15 @@ fun ActiveCustomerDetailScreen(
     var showExtendDialog by remember { mutableStateOf(false) }
     var extendDaysInput by remember { mutableStateOf("3") }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+
+    // Ticker ringan 60 detik agar hitung mundur sisa jam/menit paket tetap akurat
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
 
     val canRecharge = AdminRolePolicy.canRechargeOrDeposit(adminLevel)
     val canExtend = AdminRolePolicy.canExtendService(adminLevel)
@@ -327,7 +339,7 @@ fun ActiveCustomerDetailScreen(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    // 1. HERO CARD LIVE SPEED MIKROTIK + GRAFIK REAL-TIME
+                    // 1. HERO CARD LIVE SPEED MIKROTIK + GRAFIK OMBAK REAL-TIME
                     item(key = "live_hero") {
                         MikrotikLiveSpeedHeroCard(
                             detail = d,
@@ -364,8 +376,13 @@ fun ActiveCustomerDetailScreen(
                                 val digits = d.phonenumber.replace(Regex("[^0-9]"), "")
                                 if (digits.isNotBlank()) {
                                     val waNum = if (digits.startsWith("0")) "62${digits.drop(1)}" else digits
+                                    val waUri = Uri.Builder()
+                                        .scheme("https")
+                                        .authority("wa.me")
+                                        .appendPath(waNum)
+                                        .build()
                                     runCatching {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$waNum")))
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, waUri))
                                     }
                                 }
                             },
@@ -405,21 +422,72 @@ fun ActiveCustomerDetailScreen(
                         }
                     }
 
-                    // 4. DATA BILLING & LANGGANAN LENGKAP
+                    // 4. DATA BILLING & LANGGANAN LENGKAP (SELARAS ServiceValidityFormatter)
                     item(key = "billing_info") {
                         if (d.customerId > 0 || d.packageId > 0) {
-                            val daysLeft = remember(d.expiration) { calcServiceDaysRemaining(d.expiration) }
-                            val expBadge = remember(daysLeft, isPkgOn, isEn) {
-                                formatRemainingDaysLabel(daysLeft, isPkgOn, isEn)
+                            val validity = remember(
+                                d.rechargedOn,
+                                d.rechargedTime,
+                                d.expiration,
+                                d.expirationTime,
+                                d.validityLabel,
+                                d.planName,
+                                isPkgOn,
+                                isEn,
+                                nowMs
+                            ) {
+                                computeServiceValidity(
+                                    rechargedOn = d.rechargedOn,
+                                    rechargedTime = d.rechargedTime,
+                                    expiration = d.expiration,
+                                    expirationTime = d.expirationTime,
+                                    validityText = d.validityLabel,
+                                    planName = d.planName,
+                                    isOn = isPkgOn,
+                                    isEn = isEn,
+                                    nowMs = nowMs
+                                )
                             }
+                            val validityColor = validity.tone.toIndicatorColor()
+
                             DetailInfoCard(
                                 title = labels.billingInfoTitle,
                                 icon = Icons.Outlined.AccountBalanceWallet
                             ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = if (isEn) "Remaining Validity" else "Sisa Masa Aktif",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (validity.remainingLabel.isNotBlank()) {
+                                            Text(
+                                                text = validity.remainingLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = validityColor
+                                            )
+                                        }
+                                    }
+                                    LinearProgressIndicator(
+                                        progress = { validity.progress },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp)
+                                            .clip(RoundedCornerShape(50)),
+                                        color = validityColor
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(2.dp))
                                 DetailKeyValueRow(if (isEn) "Package" else "Paket Aktif", d.planName, highlight = true)
                                 DetailKeyValueRow(
                                     if (isEn) "Billing Status" else "Status Paket",
-                                    "${if (isPkgOn) "ACTIVE (ON)" else "EXPIRED (OFF)"}${if (expBadge.isNotBlank()) " • $expBadge" else ""}",
+                                    "${if (isPkgOn) "ACTIVE (ON)" else "EXPIRED (OFF)"}${if (validity.remainingLabel.isNotBlank()) " • ${validity.remainingLabel}" else ""}",
                                     highlight = isPkgOn
                                 )
                                 DetailKeyValueRow(if (isEn) "Bandwidth Rate" else "Kecepatan Paket", d.rateLabel)
@@ -540,6 +608,9 @@ private fun MikrotikLiveSpeedHeroCard(
     labels: ServiceVoucherLabels,
     isEn: Boolean
 ) {
+    val dlAccent = Color(0xFF5EEAD4)
+    val ulAccent = Color(0xFFFDE68A)
+
     Surface(
         shape = RoundedCornerShape(22.dp),
         shadowElevation = 6.dp,
@@ -564,7 +635,7 @@ private fun MikrotikLiveSpeedHeroCard(
                     Icon(
                         imageVector = Icons.Outlined.Speed,
                         contentDescription = null,
-                        tint = Color(0xFF5EEAD4),
+                        tint = dlAccent,
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
@@ -614,24 +685,30 @@ private fun MikrotikLiveSpeedHeroCard(
                     modifier = Modifier.weight(1f)
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(dlAccent)
+                            )
                             Icon(
                                 imageVector = Icons.Outlined.ArrowDownward,
                                 contentDescription = null,
-                                tint = Color(0xFF5EEAD4),
-                                modifier = Modifier.size(16.dp)
+                                tint = dlAccent,
+                                modifier = Modifier.size(15.dp)
                             )
                             Text(
                                 text = "Download",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.85f)
+                                color = Color.White.copy(alpha = 0.88f)
                             )
                         }
                         Text(
                             text = detail.downloadSpeedLabel,
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.ExtraBold,
-                            color = Color(0xFF5EEAD4),
+                            color = dlAccent,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -649,24 +726,30 @@ private fun MikrotikLiveSpeedHeroCard(
                     modifier = Modifier.weight(1f)
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(ulAccent)
+                            )
                             Icon(
                                 imageVector = Icons.Outlined.ArrowUpward,
                                 contentDescription = null,
-                                tint = Color(0xFFFDE68A),
-                                modifier = Modifier.size(16.dp)
+                                tint = ulAccent,
+                                modifier = Modifier.size(15.dp)
                             )
                             Text(
                                 text = "Upload",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.85f)
+                                color = Color.White.copy(alpha = 0.88f)
                             )
                         }
                         Text(
                             text = detail.uploadSpeedLabel,
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.ExtraBold,
-                            color = Color(0xFFFDE68A),
+                            color = ulAccent,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -679,20 +762,45 @@ private fun MikrotikLiveSpeedHeroCard(
                 }
             }
 
-            // Grafik Sparkline Real-time Dual Garis (Download & Upload)
+            // Grafik Ombak Halus Real-time Dual Kurva (Download Cyan vs Upload Amber + Halo Pemisah)
+            val peakKbps = remember(speedHistory) {
+                speedHistory.maxOfOrNull { maxOf(it.downloadKbps, it.uploadKbps) } ?: 0f
+            }
+
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = Color.Black.copy(alpha = 0.22f),
+                color = Color.Black.copy(alpha = 0.28f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Peak: ${formatKbpsLabel(peakKbps)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.84f),
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "Mid: ${formatKbpsLabel(peakKbps / 2f)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.68f)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
                     LiveTrafficSparklineCanvas(
                         samples = speedHistory,
+                        dlColor = dlAccent,
+                        ulColor = ulAccent,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(78.dp)
+                            .height(116.dp)
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -701,7 +809,7 @@ private fun MikrotikLiveSpeedHeroCard(
                         Text(
                             text = "${if (isEn) "IP" else "IP"}: ${detail.ipAddress} • Uptime: ${detail.uptime}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.8f),
+                            color = Color.White.copy(alpha = 0.82f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
@@ -722,53 +830,145 @@ private fun MikrotikLiveSpeedHeroCard(
 @Composable
 private fun LiveTrafficSparklineCanvas(
     samples: List<LiveSpeedSample>,
+    dlColor: Color,
+    ulColor: Color,
     modifier: Modifier = Modifier
 ) {
-    val dlColor = Color(0xFF5EEAD4)
-    val ulColor = Color(0xFFFDE68A)
-    val gridColor = Color.White.copy(alpha = 0.14f)
+    val gridColor = Color.White.copy(alpha = 0.18f)
+    val haloColor = Color(0xFF0A1E36)
 
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
+        val topPad = 6.dp.toPx()
+        val bottomPad = 6.dp.toPx()
+        val rightPad = 6.dp.toPx()
+        val usableW = (w - rightPad).coerceAtLeast(1f)
+        val usableH = (h - topPad - bottomPad).coerceAtLeast(1f)
+        val chartBottom = topPad + usableH
 
-        // Garis kisi horizontal halus
-        for (i in 1..3) {
-            val y = h * (i / 4f)
-            drawLine(gridColor, start = Offset(0f, y), end = Offset(w, y), strokeWidth = 1f)
+        val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f), 0f)
+        for (step in 0..2) {
+            val y = topPad + usableH * (step / 2f)
+            drawLine(
+                color = gridColor,
+                start = Offset(0f, y),
+                end = Offset(w, y),
+                strokeWidth = 1.dp.toPx(),
+                pathEffect = if (step == 2) null else dashEffect
+            )
         }
 
         if (samples.isEmpty()) return@Canvas
 
-        val maxKbps = samples.maxOf { maxOf(it.downloadKbps, it.uploadKbps) }.coerceAtLeast(10f)
-        val count = samples.size
-        val stepX = if (count > 1) w / (count - 1).toFloat() else w
+        val effectiveSamples = if (samples.size == 1) listOf(samples.first(), samples.first()) else samples
+        val maxKbps = effectiveSamples.maxOf { maxOf(it.downloadKbps, it.uploadKbps) }.coerceAtLeast(10f)
+        val stepX = usableW / (effectiveSamples.size - 1).coerceAtLeast(1)
+        val minActiveLift = 1.5.dp.toPx()
 
-        fun buildLinePath(selector: (LiveSpeedSample) -> Float): Path {
-            val p = Path()
-            samples.forEachIndexed { idx, s ->
-                val x = if (count == 1) w / 2f else idx * stepX
-                val ratio = (selector(s) / maxKbps).coerceIn(0f, 1f)
-                val y = h - (ratio * (h - 10f)) - 5f
-                if (idx == 0) p.moveTo(x, y) else p.lineTo(x, y)
+        fun toChartY(kbps: Float): Float {
+            if (kbps <= 0f) return chartBottom
+            val ratio = (kbps / maxKbps).coerceIn(0f, 1f)
+            val rawY = chartBottom - (ratio * usableH)
+            return rawY.coerceAtMost(chartBottom - minActiveLift).coerceAtLeast(topPad)
+        }
+
+        val dlPoints = effectiveSamples.mapIndexed { idx, s ->
+            Offset(idx * stepX, toChartY(s.downloadKbps))
+        }
+        val ulPoints = effectiveSamples.mapIndexed { idx, s ->
+            Offset(idx * stepX, toChartY(s.uploadKbps))
+        }
+
+        fun buildSmoothWavePath(points: List<Offset>): Path {
+            val path = Path()
+            if (points.isEmpty()) return path
+            path.moveTo(points.first().x, points.first().y)
+            for (i in 0 until points.lastIndex) {
+                val p0 = points[i]
+                val p1 = points[i + 1]
+                val midX = (p0.x + p1.x) / 2f
+                path.cubicTo(
+                    midX, p0.y,
+                    midX, p1.y,
+                    p1.x, p1.y
+                )
             }
-            return p
+            return path
         }
 
-        if (count == 1) {
-            val s = samples.first()
-            val yDl = h - ((s.downloadKbps / maxKbps).coerceIn(0f, 1f) * (h - 10f)) - 5f
-            val yUl = h - ((s.uploadKbps / maxKbps).coerceIn(0f, 1f) * (h - 10f)) - 5f
-            drawCircle(dlColor, radius = 5f, center = Offset(w / 2f, yDl))
-            drawCircle(ulColor, radius = 4f, center = Offset(w / 2f, yUl))
-            return@Canvas
+        fun buildWaveFillPath(linePath: Path, points: List<Offset>): Path {
+            return Path().apply {
+                addPath(linePath)
+                lineTo(points.last().x, chartBottom)
+                lineTo(points.first().x, chartBottom)
+                close()
+            }
         }
 
-        val strokeDl = Stroke(width = 4.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        val strokeUl = Stroke(width = 3.2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val dlLinePath = buildSmoothWavePath(dlPoints)
+        val dlFillPath = buildWaveFillPath(dlLinePath, dlPoints)
+        val ulLinePath = buildSmoothWavePath(ulPoints)
+        val ulFillPath = buildWaveFillPath(ulLinePath, ulPoints)
 
-        drawPath(path = buildLinePath { it.uploadKbps }, color = ulColor, style = strokeUl)
-        drawPath(path = buildLinePath { it.downloadKbps }, color = dlColor, style = strokeDl)
+        // 1. Area ombak gradasi lembut untuk Download
+        drawPath(
+            path = dlFillPath,
+            brush = Brush.verticalGradient(
+                colors = listOf(dlColor.copy(alpha = 0.34f), dlColor.copy(alpha = 0.02f)),
+                startY = topPad,
+                endY = chartBottom
+            )
+        )
+
+        // 2. Area ombak gradasi lembut untuk Upload
+        drawPath(
+            path = ulFillPath,
+            brush = Brush.verticalGradient(
+                colors = listOf(ulColor.copy(alpha = 0.24f), ulColor.copy(alpha = 0.02f)),
+                startY = topPad,
+                endY = chartBottom
+            )
+        )
+
+        // 3. Garis ombak Download
+        drawPath(
+            path = dlLinePath,
+            color = dlColor,
+            style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+
+        // 4. Halo pemisah tipis + garis ombak Upload agar persimpangan tetap tegas
+        drawPath(
+            path = ulLinePath,
+            color = haloColor.copy(alpha = 0.80f),
+            style = Stroke(width = 4.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawPath(
+            path = ulLinePath,
+            color = ulColor,
+            style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+
+        // 5. Titik penanda live di ujung kanan masing-masing kurva
+        val dlLast = dlPoints.last()
+        drawCircle(color = dlColor.copy(alpha = 0.28f), radius = 6.5.dp.toPx(), center = dlLast)
+        drawCircle(color = haloColor, radius = 4.2.dp.toPx(), center = dlLast)
+        drawCircle(color = dlColor, radius = 2.8.dp.toPx(), center = dlLast)
+
+        val ulLast = ulPoints.last()
+        drawCircle(color = ulColor.copy(alpha = 0.28f), radius = 6.5.dp.toPx(), center = ulLast)
+        drawCircle(color = haloColor, radius = 4.2.dp.toPx(), center = ulLast)
+        drawCircle(color = ulColor, radius = 2.8.dp.toPx(), center = ulLast)
+    }
+}
+
+private fun formatKbpsLabel(kbps: Float): String {
+    return when {
+        kbps >= 1_000_000f -> String.format(Locale.US, "%.2f Gbps", kbps / 1_000_000f)
+        kbps >= 1_000f -> String.format(Locale.US, "%.2f Mbps", kbps / 1_000f)
+        kbps > 0f -> String.format(Locale.US, "%.1f Kbps", kbps)
+        else -> "0 Kbps"
     }
 }
 
