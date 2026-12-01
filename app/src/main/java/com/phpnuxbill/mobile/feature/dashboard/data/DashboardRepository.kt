@@ -19,6 +19,7 @@ import com.phpnuxbill.mobile.feature.dashboard.model.PlanStockItem
 
 interface DashboardRepository {
     suspend fun fetchAdminDashboard(): ApiResult<DashboardData>
+    suspend fun fetchDashboardPulse(): ApiResult<String>
     suspend fun changeAdminPassword(
         currentPassword: String,
         newPassword: String,
@@ -148,6 +149,17 @@ class RemoteDashboardRepository(
                     ),
                     message = res.message
                 )
+            }
+        }
+    }
+
+    override suspend fun fetchDashboardPulse(): ApiResult<String> {
+        return when (val res = networkGateway.get(action = "admin_dashboard_pulse")) {
+            is ApiResult.Error -> res
+            is ApiResult.Success -> {
+                val root = res.data?.takeIf { it.isJsonObject }?.asJsonObject
+                val signature = root.str("signature")
+                ApiResult.Success(data = signature, message = res.message)
             }
         }
     }
