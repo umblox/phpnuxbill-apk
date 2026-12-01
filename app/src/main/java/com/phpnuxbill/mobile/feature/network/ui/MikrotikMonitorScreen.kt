@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -87,10 +88,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -501,17 +506,29 @@ fun MikrotikMonitorScreen(
                 labels.tabRoutersPools,
                 labels.tabRouterLogs
             )
-            PrimaryScrollableTabRow(
-                selectedTabIndex = selectedTab,
-                edgePadding = 16.dp,
-                containerColor = MaterialTheme.colorScheme.surface
+
+            // Bungkus TabRow di dalam Surface full-width + divider penuh agar tidak muncul kotak terpotong di kanan tab terakhir
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = MaterialTheme.colorScheme.surface
             ) {
-                tabs.forEachIndexed { idx, title ->
-                    Tab(
-                        selected = selectedTab == idx,
-                        onClick = { viewModel.onMikrotikTabSelected(idx) },
-                        text = { Text(title, maxLines = 1) }
-                    )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    PrimaryScrollableTabRow(
+                        selectedTabIndex = selectedTab,
+                        modifier = Modifier.fillMaxWidth(),
+                        edgePadding = 16.dp,
+                        containerColor = Color.Transparent,
+                        divider = {}
+                    ) {
+                        tabs.forEachIndexed { idx, title ->
+                            Tab(
+                                selected = selectedTab == idx,
+                                onClick = { viewModel.onMikrotikTabSelected(idx) },
+                                text = { Text(title, maxLines = 1) }
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
             }
 
@@ -580,6 +597,11 @@ private fun LiveMonitorTabContent(
     onRetry: () -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    // Palet warna kontras tinggi (Biru vs Amber Hangat) agar kurva Unduh & Unggah jelas di tema Terang maupun Gelap
+    val rxAccentColor = if (isDark) Color(0xFF38BDF8) else Color(0xFF0284C7)
+    val txAccentColor = if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706)
+
     when (liveState) {
         is UiState.Idle, is UiState.Loading -> LoadingStateView()
         is UiState.Error -> ErrorStateView(message = liveState.message, onRetry = onRetry)
@@ -686,21 +708,53 @@ private fun LiveMonitorTabContent(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Column {
-                                    Text(strings.downloadSpeed, style = MaterialTheme.typography.labelMedium, color = BrandBlue600)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(rxAccentColor)
+                                        )
+                                        Text(
+                                            text = strings.downloadSpeed,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = rxAccentColor,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
                                     Text(
                                         text = status.rxSpeedLabel,
                                         style = MaterialTheme.typography.titleLarge,
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = BrandBlue600
+                                        color = rxAccentColor
                                     )
                                 }
                                 Column(horizontalAlignment = Alignment.End) {
-                                    Text(strings.uploadSpeed, style = MaterialTheme.typography.labelMedium, color = BrandTeal500)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = strings.uploadSpeed,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = txAccentColor,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(txAccentColor)
+                                        )
+                                    }
                                     Text(
                                         text = status.txSpeedLabel,
                                         style = MaterialTheme.typography.titleLarge,
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = BrandTeal500
+                                        color = txAccentColor
                                     )
                                 }
                             }
@@ -709,9 +763,12 @@ private fun LiveMonitorTabContent(
 
                             LiveSpeedChartCanvas(
                                 samples = speedHistory,
+                                rxColor = rxAccentColor,
+                                txColor = txAccentColor,
+                                isDark = isDark,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(140.dp)
+                                    .height(168.dp)
                             )
                         }
                     }
@@ -760,71 +817,200 @@ private fun LiveMonitorTabContent(
 @Composable
 private fun LiveSpeedChartCanvas(
     samples: List<TrafficSpeedSample>,
+    rxColor: Color,
+    txColor: Color,
+    isDark: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val gridColor = MaterialTheme.colorScheme.outlineVariant
+    val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.7f)
+    val chartSurfaceColor = if (isDark) {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+    }
+    val haloColor = MaterialTheme.colorScheme.surface
     val maxPeakBps = remember(samples) {
         val peak = samples.maxOfOrNull { maxOf(it.rxBps, it.txBps) } ?: 0L
         if (peak <= 0L) 1L else peak
     }
+    val midPeakBps = (maxPeakBps / 2L).coerceAtLeast(0L)
 
-    Column(modifier = modifier) {
-        Text(
-            text = "Peak: ${formatBitsPerSec(maxPeakBps)}",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Canvas(
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = chartSurfaceColor,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+    ) {
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
+                .fillMaxSize()
+                .padding(horizontal = 10.dp, vertical = 8.dp)
         ) {
-            val w = size.width
-            val h = size.height
-
-            for (step in 0..2) {
-                val y = h * (step / 2f)
-                drawLine(
-                    color = gridColor,
-                    start = Offset(0f, y),
-                    end = Offset(w, y),
-                    strokeWidth = 1.dp.toPx()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Peak: ${formatBitsPerSec(maxPeakBps)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = "Mid: ${formatBitsPerSec(midPeakBps)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
                 )
             }
 
-            if (samples.size < 2) return@Canvas
+            Spacer(modifier = Modifier.height(6.dp))
 
-            val stepX = w / (samples.size - 1).coerceAtLeast(1)
-            val rxPath = Path()
-            val txPath = Path()
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                val w = size.width
+                val h = size.height
+                val topPad = 6.dp.toPx()
+                val bottomPad = 6.dp.toPx()
+                val rightPad = 6.dp.toPx()
+                val usableW = (w - rightPad).coerceAtLeast(1f)
+                val usableH = (h - topPad - bottomPad).coerceAtLeast(1f)
+                val chartBottom = topPad + usableH
 
-            samples.forEachIndexed { idx, s ->
-                val x = idx * stepX
-                val rxRatio = (s.rxBps.toFloat() / maxPeakBps.toFloat()).coerceIn(0f, 1f)
-                val txRatio = (s.txBps.toFloat() / maxPeakBps.toFloat()).coerceIn(0f, 1f)
-                val yRx = h - (rxRatio * h)
-                val yTx = h - (txRatio * h)
-
-                if (idx == 0) {
-                    rxPath.moveTo(x, yRx)
-                    txPath.moveTo(x, yTx)
-                } else {
-                    rxPath.lineTo(x, yRx)
-                    txPath.lineTo(x, yTx)
+                val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f), 0f)
+                for (step in 0..2) {
+                    val y = topPad + usableH * (step / 2f)
+                    drawLine(
+                        color = gridColor,
+                        start = Offset(0f, y),
+                        end = Offset(w, y),
+                        strokeWidth = 1.dp.toPx(),
+                        pathEffect = if (step == 2) null else dashEffect
+                    )
                 }
-            }
 
-            drawPath(
-                path = rxPath,
-                color = BrandBlue600,
-                style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
-            )
-            drawPath(
-                path = txPath,
-                color = BrandTeal500,
-                style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
-            )
+                if (samples.isEmpty()) return@Canvas
+
+                val effectiveSamples = if (samples.size == 1) listOf(samples.first(), samples.first()) else samples
+                val stepX = usableW / (effectiveSamples.size - 1).coerceAtLeast(1)
+                val minActiveLift = 1.5.dp.toPx()
+
+                fun toChartY(bps: Long): Float {
+                    if (bps <= 0L) return chartBottom
+                    val ratio = (bps.toDouble() / maxPeakBps.toDouble()).toFloat().coerceIn(0f, 1f)
+                    val rawY = chartBottom - (ratio * usableH)
+                    return rawY.coerceAtMost(chartBottom - minActiveLift).coerceAtLeast(topPad)
+                }
+
+                val rxPoints = effectiveSamples.mapIndexed { idx, s ->
+                    Offset(idx * stepX, toChartY(s.rxBps))
+                }
+                val txPoints = effectiveSamples.mapIndexed { idx, s ->
+                    Offset(idx * stepX, toChartY(s.txBps))
+                }
+
+                fun buildSmoothWavePath(points: List<Offset>): Path {
+                    val path = Path()
+                    if (points.isEmpty()) return path
+                    path.moveTo(points.first().x, points.first().y)
+                    for (i in 0 until points.lastIndex) {
+                        val p0 = points[i]
+                        val p1 = points[i + 1]
+                        val midX = (p0.x + p1.x) / 2f
+                        path.cubicTo(
+                            midX, p0.y,
+                            midX, p1.y,
+                            p1.x, p1.y
+                        )
+                    }
+                    return path
+                }
+
+                fun buildWaveFillPath(linePath: Path, points: List<Offset>): Path {
+                    return Path().apply {
+                        addPath(linePath)
+                        lineTo(points.last().x, chartBottom)
+                        lineTo(points.first().x, chartBottom)
+                        close()
+                    }
+                }
+
+                val rxLinePath = buildSmoothWavePath(rxPoints)
+                val rxFillPath = buildWaveFillPath(rxLinePath, rxPoints)
+                val txLinePath = buildSmoothWavePath(txPoints)
+                val txFillPath = buildWaveFillPath(txLinePath, txPoints)
+
+                // 1. Area ombak gradasi lembut untuk Download (RX)
+                drawPath(
+                    path = rxFillPath,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            rxColor.copy(alpha = if (isDark) 0.34f else 0.24f),
+                            rxColor.copy(alpha = 0.02f)
+                        ),
+                        startY = topPad,
+                        endY = chartBottom
+                    )
+                )
+
+                // 2. Area ombak gradasi lembut untuk Upload (TX)
+                drawPath(
+                    path = txFillPath,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            txColor.copy(alpha = if (isDark) 0.26f else 0.18f),
+                            txColor.copy(alpha = 0.02f)
+                        ),
+                        startY = topPad,
+                        endY = chartBottom
+                    )
+                )
+
+                // 3. Garis ombak Download (RX)
+                drawPath(
+                    path = rxLinePath,
+                    color = rxColor,
+                    style = Stroke(
+                        width = 2.6.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+
+                // 4. Halo pemisah tipis + garis ombak Upload (TX) agar tetap tegas meski berpotongan dengan RX
+                drawPath(
+                    path = txLinePath,
+                    color = haloColor.copy(alpha = if (isDark) 0.72f else 0.85f),
+                    style = Stroke(
+                        width = 4.6.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+                drawPath(
+                    path = txLinePath,
+                    color = txColor,
+                    style = Stroke(
+                        width = 2.4.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+
+                // 5. Titik penanda live di ujung kanan masing-masing kurva
+                val rxLast = rxPoints.last()
+                drawCircle(color = rxColor.copy(alpha = 0.26f), radius = 6.5.dp.toPx(), center = rxLast)
+                drawCircle(color = haloColor, radius = 4.2.dp.toPx(), center = rxLast)
+                drawCircle(color = rxColor, radius = 2.8.dp.toPx(), center = rxLast)
+
+                val txLast = txPoints.last()
+                drawCircle(color = txColor.copy(alpha = 0.28f), radius = 6.5.dp.toPx(), center = txLast)
+                drawCircle(color = haloColor, radius = 4.2.dp.toPx(), center = txLast)
+                drawCircle(color = txColor, radius = 2.8.dp.toPx(), center = txLast)
+            }
         }
     }
 }
