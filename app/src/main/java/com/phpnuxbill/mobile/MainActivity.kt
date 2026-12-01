@@ -17,6 +17,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -26,6 +27,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.phpnuxbill.mobile.core.auth.AdminLevel
@@ -74,6 +78,7 @@ import com.phpnuxbill.mobile.feature.services.ui.ReceiptPreviewScreen
 import com.phpnuxbill.mobile.feature.services.ui.ServiceVoucherViewModel
 import com.phpnuxbill.mobile.feature.services.ui.ServicesScreen
 import com.phpnuxbill.mobile.feature.services.ui.VouchersScreen
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -200,9 +205,12 @@ private fun AuthenticatedAdminShell(
 ) {
     val strings = LocalAppStrings.current
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var currentDestination by remember { mutableStateOf(AdminDestination.DASHBOARD) }
+    var previousDestination by remember { mutableStateOf(AdminDestination.DASHBOARD) }
+    var isAppForeground by remember { mutableStateOf(true) }
     var showAccountScreen by remember { mutableStateOf(false) }
     var showMikrotikOnlineDetail by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
@@ -243,6 +251,55 @@ private fun AuthenticatedAdminShell(
         }
     }
 
+    // Lapis 1 (In-App): Segarkan Beranda diam-diam setiap kali Admin kembali dari layar menu lain
+    LaunchedEffect(currentDestination) {
+        if (currentDestination == AdminDestination.DASHBOARD && previousDestination != AdminDestination.DASHBOARD) {
+            dashboardVm.refreshSilently(force = true)
+        }
+        previousDestination = currentDestination
+    }
+
+    // Lapis 2 (Lifecycle ON_RESUME): Segarkan Beranda saat APK Admin kembali dari background
+    DisposableEffect(lifecycleOwner, dashboardVm) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    isAppForeground = true
+                    dashboardVm.onAppResumed()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    isAppForeground = false
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    // Lapis 3 (Lightweight Pulse 25 detik): Deteksi transaksi mandiri Pelanggan / Web saat Beranda tampil
+    LaunchedEffect(
+        currentDestination,
+        isAppForeground,
+        showAccountScreen,
+        showMikrotikOnlineDetail,
+        activeReceipt
+    ) {
+        val isDashboardVisible = currentDestination == AdminDestination.DASHBOARD &&
+            isAppForeground &&
+            !showAccountScreen &&
+            !showMikrotikOnlineDetail &&
+            activeReceipt == null
+        if (!isDashboardVisible) return@LaunchedEffect
+
+        while (true) {
+            delay(25_000L)
+            dashboardVm.checkPulseAndRefreshIfChanged()
+        }
+    }
+
     // Layar penuh Akun Saya Admin (dipicu dari avatar kanan atas / kartu profil Sidebar)
     if (showAccountScreen) {
         AdminAccountScreen(
@@ -264,12 +321,16 @@ private fun AuthenticatedAdminShell(
     }
 
     // Layar Struk Transaksi Resmi (berlaku seragam untuk Quick Add Customer, Recharge, Deposit & Refill)
+    // Saat tombol Selesai / Kembali ditekan, langsung segarkan Beranda secara diam-diam
     if (activeReceipt != null) {
         ReceiptPreviewScreen(
             receipt = activeReceipt!!,
             companyName = session.effectiveCompanyName,
             viewModel = serviceVm,
-            onClose = serviceVm::closeReceipt
+            onClose = {
+                serviceVm.closeReceipt()
+                dashboardVm.refreshSilently(force = true)
+            }
         )
         return
     }
@@ -309,12 +370,18 @@ private fun AuthenticatedAdminShell(
                     currentDestination = AdminDestination.SERVICES
                     serviceVm.openDepositForm(cid)
                 },
-                onExtend = { rid, days -> serviceVm.extendService(rid, days) },
+                onExtend = { rid, days ->
+                    dashboardVm.markDirty()
+                    serviceVm.extendService(rid, days)
+                },
                 onSyncRouter = serviceVm::syncSelectedCustomerToRouter,
                 onKickSession = serviceVm::kickSelectedActiveUser,
                 onOpenEditPrepaid = serviceVm::openEditPrepaidForm,
                 onUpdateEditPrepaid = serviceVm::updateEditPrepaidForm,
-                onSubmitEditPrepaid = serviceVm::submitEditPrepaidForm,
+                onSubmitEditPrepaid = {
+                    dashboardVm.markDirty()
+                    serviceVm.submitEditPrepaidForm()
+                },
                 onCloseEditPrepaid = serviceVm::closeEditPrepaidForm,
                 onViewReceipt = {
                     showMikrotikOnlineDetail = false
@@ -326,6 +393,7 @@ private fun AuthenticatedAdminShell(
                     )
                 },
                 onDeleteService = { rid ->
+                    dashboardVm.markDirty()
                     serviceVm.deleteService(rid, closeDetailOnDone = true)
                     showMikrotikOnlineDetail = false
                 },
@@ -472,6 +540,7 @@ private fun AuthenticatedAdminShell(
                     session = session,
                     onOpenDrawer = openDrawerFn,
                     onReceiptCreated = { receipt ->
+                        dashboardVm.markDirty()
                         serviceVm.showReceipt(receipt)
                     }
                 )
@@ -589,7 +658,7 @@ private fun AuthenticatedAdminShell(
                     session = session,
                     onOpenDrawer = openDrawerFn,
                     onWebSettingsChanged = {
-                        dashboardVm.loadDashboard(isPullRefresh = true)
+                        dashboardVm.refreshSilently(force = true)
                     }
                 )
             }
