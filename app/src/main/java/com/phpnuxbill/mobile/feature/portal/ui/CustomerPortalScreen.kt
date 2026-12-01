@@ -69,6 +69,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -85,6 +86,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.phpnuxbill.mobile.core.i18n.LocalAppStrings
 import com.phpnuxbill.mobile.core.model.SessionState
@@ -96,15 +100,15 @@ import com.phpnuxbill.mobile.core.ui.components.BrandLogo
 import com.phpnuxbill.mobile.core.ui.components.ErrorStateView
 import com.phpnuxbill.mobile.core.ui.components.LoadingStateView
 import com.phpnuxbill.mobile.core.ui.components.StatusBadge
+import com.phpnuxbill.mobile.core.ui.components.computeServiceValidity
+import com.phpnuxbill.mobile.core.ui.components.toIndicatorColor
 import com.phpnuxbill.mobile.feature.dashboard.ui.formatMoney
 import com.phpnuxbill.mobile.feature.portal.model.CustomerBillItem
 import com.phpnuxbill.mobile.feature.portal.model.CustomerBuyPlanItem
 import com.phpnuxbill.mobile.feature.portal.model.CustomerPackageItem
 import com.phpnuxbill.mobile.feature.portal.model.CustomerPortalDashboard
 import com.phpnuxbill.mobile.feature.portal.model.PortalPaymentGateway
-import java.text.SimpleDateFormat
-import java.util.Locale
-import kotlin.math.ceil
+import kotlinx.coroutines.delay
 
 @Composable
 fun CustomerPortalScreen(
@@ -134,6 +138,7 @@ fun CustomerPortalScreen(
     val strings = LocalAppStrings.current
     val isEn = strings.langCode == "en"
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
 
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -143,6 +148,16 @@ fun CustomerPortalScreen(
     var showTransferDialog by remember { mutableStateOf(false) }
     var showSendPlanDialog by remember { mutableStateOf(false) }
     var lastBackPressedAt by remember { mutableLongStateOf(0L) }
+    var lastResumeRefreshAt by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    // Ticker ringan 60 detik agar hitungan jam/menit sisa masa aktif tetap akurat real-time
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
 
     val activeDash = (dashboardState as? UiState.Success)?.data
     val plansData = (plansState as? UiState.Success)?.data
@@ -151,6 +166,24 @@ fun CustomerPortalScreen(
 
     // Strategi GenieACS: Sembunyikan tab Modem untuk user Hotspot; tampilkan untuk PPPoE & Others
     val showModemTab = activeDash != null && !activeDash.serviceType.equals("Hotspot", ignoreCase = true)
+
+    // Auto-refresh beranda Pelanggan diam-diam saat kembali dari aplikasi bank/E-Wallet atau setelah admin isi ulang
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val now = System.currentTimeMillis()
+                nowMs = now
+                if (now - lastResumeRefreshAt >= 15_000L) {
+                    lastResumeRefreshAt = now
+                    viewModel.loadDashboard()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     LaunchedEffect(showModemTab) {
         if (!showModemTab && selectedTab == 3) {
@@ -174,8 +207,14 @@ fun CustomerPortalScreen(
 
     BackHandler(enabled = true) {
         when {
-            successReceipt != null -> viewModel.clearSuccessReceipt()
-            activePaymentBill != null -> viewModel.closePaymentBill()
+            successReceipt != null -> {
+                viewModel.clearSuccessReceipt()
+                viewModel.loadDashboard()
+            }
+            activePaymentBill != null -> {
+                viewModel.closePaymentBill()
+                viewModel.loadDashboard()
+            }
             checkoutPlan != null -> viewModel.closeCheckout()
             showProfileScreen -> showProfileScreen = false
             showInboxScreen -> showInboxScreen = false
@@ -193,13 +232,14 @@ fun CustomerPortalScreen(
         }
     }
 
-    // 0. LAYAR BUKTI TRANSAKSI SUKSES (Bagikan + WA ke Teman + Selesai)
+    // 0. LAYAR BUKTI TRANSAKSI SUKSES (Bagikan + WA ke Teman + Selesai -> auto segarkan Beranda)
     if (successReceipt != null) {
         CustomerTransactionSuccessScreen(
             receipt = successReceipt!!,
             onDone = {
                 viewModel.clearSuccessReceipt()
                 selectedTab = 0
+                viewModel.loadDashboard()
             }
         )
         return
@@ -216,6 +256,7 @@ fun CustomerPortalScreen(
             onBackToHome = {
                 viewModel.closePaymentBill()
                 selectedTab = 0
+                viewModel.loadDashboard()
             }
         )
         return
@@ -279,7 +320,7 @@ fun CustomerPortalScreen(
         return
     }
 
-    // Dialog Transfer Saldo (2 Tahap + Konfirmasi Detail) & Belikan Paket Teman (3 Tahap + Konfirmasi Detail)
+    // Dialog Transfer Saldo & Belikan Paket Teman
     if (showTransferDialog && activeDash != null) {
         TransferBalanceDialog(
             currency = activeDash.currency,
@@ -417,7 +458,7 @@ fun CustomerPortalScreen(
 
             when (selectedTab) {
                 // =============================================================
-                // TAB 0: BERANDA PELANGGAN (BERSIH TANPA DUPLIKASI + FITUR WEB)
+                // TAB 0: BERANDA PELANGGAN
                 // =============================================================
                 0 -> when (val st = dashboardState) {
                     is UiState.Idle, is UiState.Loading -> LoadingStateView()
@@ -453,7 +494,7 @@ fun CustomerPortalScreen(
                                     }
                                 }
 
-                                // 3. Hero Wallet Card (+ Aksi Cepat: Isi Saldo, Beli Paket, Transfer, Belikan Teman)
+                                // 3. Hero Wallet Card
                                 item(key = "hero_wallet") {
                                     CustomerHeroWalletCard(
                                         data = data,
@@ -478,7 +519,7 @@ fun CustomerPortalScreen(
                                     )
                                 }
 
-                                // 4. Paket Layanan Aktif (Satu Bagian Tunggal Tanpa Duplikasi)
+                                // 4. Paket Layanan Aktif
                                 item(key = "active_pkg_header") {
                                     Text(
                                         text = if (isEn) "Active Subscription" else "Paket Layanan Aktif",
@@ -523,6 +564,7 @@ fun CustomerPortalScreen(
                                             !data.extendedThisMonth
                                         ActivePackageRichCard(
                                             pkg = pkg,
+                                            nowMs = nowMs,
                                             isEn = isEn,
                                             isSubmitting = isSubmitting,
                                             canExtend = canExtend,
@@ -606,7 +648,7 @@ fun CustomerPortalScreen(
                 }
 
                 // =============================================================
-                // TAB 1: PAKET / PLANS (CAROUSEL FOKUS-REDUP)
+                // TAB 1: PAKET / PLANS
                 // =============================================================
                 1 -> CustomerPlansTabContent(
                     plansState = plansState,
@@ -699,7 +741,7 @@ fun CustomerPortalScreen(
                 }
 
                 // =============================================================
-                // TAB 3: MODEM TR-069 (DELEGASI KE CustomerModemTab.kt)
+                // TAB 3: MODEM TR-069
                 // =============================================================
                 3 -> {
                     when (val st = modemState) {
@@ -1023,6 +1065,7 @@ private fun CustomerHeroWalletCard(
 @Composable
 private fun ActivePackageRichCard(
     pkg: CustomerPackageItem,
+    nowMs: Long,
     isEn: Boolean,
     isSubmitting: Boolean,
     canExtend: Boolean,
@@ -1032,25 +1075,28 @@ private fun ActivePackageRichCard(
     onExtendClick: () -> Unit
 ) {
     val isOn = pkg.status.equals("on", true)
-    val daysLeft = remember(pkg.expiration) { calcDaysRemaining(pkg.expiration) }
-    val progress = remember(daysLeft, isOn) {
-        when {
-            !isOn || daysLeft == null || daysLeft <= 0 -> 0.05f
-            daysLeft >= 30 -> 1f
-            else -> (daysLeft / 30f).coerceIn(0.08f, 1f)
-        }
+    val validity = remember(
+        pkg.rechargedOn,
+        pkg.expiration,
+        pkg.time,
+        pkg.validity,
+        pkg.namebp,
+        isOn,
+        isEn,
+        nowMs
+    ) {
+        computeServiceValidity(
+            rechargedOn = pkg.rechargedOn,
+            expiration = pkg.expiration,
+            expirationTime = pkg.time,
+            validityText = pkg.validity,
+            planName = pkg.namebp,
+            isOn = isOn,
+            isEn = isEn,
+            nowMs = nowMs
+        )
     }
-
-    // Tetap tampilkan total sisa hari penuh (termasuk untuk paket ribuan hari)
-    val remainingLabel = remember(daysLeft, isOn, isEn) {
-        when {
-            !isOn -> if (isEn) "Expired" else "Masa aktif berakhir"
-            daysLeft == null -> ""
-            daysLeft < 0 -> if (isEn) "Expired" else "Kedaluwarsa"
-            daysLeft == 0 -> if (isEn) "Expires Today" else "Berakhir Hari Ini"
-            else -> if (isEn) "$daysLeft Days Left" else "Sisa $daysLeft Hari"
-        }
-    }
+    val indicatorColor = validity.tone.toIndicatorColor()
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -1086,12 +1132,12 @@ private fun ActivePackageRichCard(
             }
 
             LinearProgressIndicator(
-                progress = { progress },
+                progress = { validity.progress },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(6.dp)
                     .clip(RoundedCornerShape(50)),
-                color = if (isOn && (daysLeft == null || daysLeft > 3)) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                color = indicatorColor
             )
 
             Row(
@@ -1111,12 +1157,12 @@ private fun ActivePackageRichCard(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
-                if (remainingLabel.isNotBlank()) {
+                if (validity.remainingLabel.isNotBlank()) {
                     Text(
-                        text = remainingLabel,
+                        text = validity.remainingLabel,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = if (isOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                        color = indicatorColor
                     )
                 }
             }
@@ -1523,19 +1569,12 @@ private fun openWhatsAppSupport(context: android.content.Context, rawPhone: Stri
     val digits = rawPhone.filter { it.isDigit() }
     if (digits.isBlank()) return
     val waNum = if (digits.startsWith("0")) "62${digits.drop(1)}" else digits
+    val waUri = Uri.Builder()
+        .scheme("https")
+        .authority("wa.me")
+        .appendPath(waNum)
+        .build()
     runCatching {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$waNum")))
+        context.startActivity(Intent(Intent.ACTION_VIEW, waUri))
     }
-}
-
-private fun calcDaysRemaining(expirationDate: String): Int? {
-    val clean = expirationDate.trim().take(10)
-    if (clean.length < 10) return null
-    return runCatching {
-        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        val expDate = sdf.parse(clean) ?: return null
-        val today = sdf.parse(sdf.format(System.currentTimeMillis())) ?: return null
-        val diffMs = expDate.time - today.time
-        ceil(diffMs / 86_400_000.0).toInt()
-    }.getOrNull()
 }
