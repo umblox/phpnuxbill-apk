@@ -84,6 +84,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -331,17 +332,29 @@ fun SettingsSystemScreen(
                     labels.tabStaffSecurity,
                     labels.tabDbLogs
                 )
-                PrimaryScrollableTabRow(
-                    selectedTabIndex = selectedTab,
-                    edgePadding = 16.dp,
-                    containerColor = MaterialTheme.colorScheme.surface
+
+                // Bungkus TabRow dalam Surface full-width + divider penuh agar bebas kotak terpotong di ujung kanan
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.surface
                 ) {
-                    tabs.forEachIndexed { idx, title ->
-                        Tab(
-                            selected = selectedTab == idx,
-                            onClick = { selectedTab = idx },
-                            text = { Text(title, maxLines = 1) }
-                        )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        PrimaryScrollableTabRow(
+                            selectedTabIndex = selectedTab,
+                            modifier = Modifier.fillMaxWidth(),
+                            edgePadding = 16.dp,
+                            containerColor = Color.Transparent,
+                            divider = {}
+                        ) {
+                            tabs.forEachIndexed { idx, title ->
+                                Tab(
+                                    selected = selectedTab == idx,
+                                    onClick = { selectedTab = idx },
+                                    text = { Text(title, maxLines = 1) }
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
                 }
             }
