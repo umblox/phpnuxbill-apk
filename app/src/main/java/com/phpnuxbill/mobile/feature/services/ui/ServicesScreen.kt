@@ -63,6 +63,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -86,12 +87,15 @@ import com.phpnuxbill.mobile.core.ui.components.BadgeTone
 import com.phpnuxbill.mobile.core.ui.components.ErrorStateView
 import com.phpnuxbill.mobile.core.ui.components.LoadingStateView
 import com.phpnuxbill.mobile.core.ui.components.StatusBadge
+import com.phpnuxbill.mobile.core.ui.components.computeServiceValidity
+import com.phpnuxbill.mobile.core.ui.components.toIndicatorColor
 import com.phpnuxbill.mobile.core.ui.theme.BrandBlue600
 import com.phpnuxbill.mobile.core.ui.theme.BrandTeal500
 import com.phpnuxbill.mobile.feature.dashboard.ui.formatMoney
 import com.phpnuxbill.mobile.feature.services.model.ActiveServiceSheetMode
 import com.phpnuxbill.mobile.feature.services.model.PrepaidServiceItem
 import com.phpnuxbill.mobile.feature.services.model.ServiceVoucherLabels
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Locale
 import kotlin.math.ceil
@@ -135,6 +139,15 @@ fun ServicesScreen(
     var extendTarget by remember { mutableStateOf<PrepaidServiceItem?>(null) }
     var extendDaysInput by remember { mutableStateOf("3") }
     var deleteTarget by remember { mutableStateOf<PrepaidServiceItem?>(null) }
+
+    // Ticker ringan 60 detik agar hitungan jam/menit paket harian tetap berjalan real-time (0 request)
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
 
     LaunchedEffect(bannerMessage) {
         val msg = bannerMessage ?: return@LaunchedEffect
@@ -315,6 +328,10 @@ fun ServicesScreen(
         if (!hasVpnOption && typeFilter.equals("VPN", ignoreCase = true)) {
             viewModel.onServiceTypeFilterChanged("all")
         }
+    }
+
+    val planValidityById = remember(metadata.internetPlans) {
+        metadata.internetPlans.associate { it.id to it.validityLabel }
     }
 
     val filteredItems = remember(allItems, typeFilter) {
@@ -537,6 +554,8 @@ fun ServicesScreen(
                                 items(filteredItems, key = { it.id }) { item ->
                                     PrepaidServiceCard(
                                         item = item,
+                                        planValidityLabel = planValidityById[item.planId].orEmpty(),
+                                        nowMs = nowMs,
                                         currencyCode = session.currencyCode,
                                         labels = labels,
                                         isEn = isEn,
@@ -615,6 +634,8 @@ private fun CompactSummaryPill(
 @Composable
 private fun PrepaidServiceCard(
     item: PrepaidServiceItem,
+    planValidityLabel: String,
+    nowMs: Long,
     currencyCode: String,
     labels: ServiceVoucherLabels,
     isEn: Boolean,
@@ -631,15 +652,31 @@ private fun PrepaidServiceCard(
     val context = LocalContext.current
     val isOn = item.status.equals("on", ignoreCase = true)
     val isPppoe = item.type.equals("PPPoE", ignoreCase = true)
-    val daysLeft = remember(item.expiration) { calcServiceDaysRemaining(item.expiration) }
-    val daysLabel = remember(daysLeft, isOn, isEn) { formatRemainingDaysLabel(daysLeft, isOn, isEn) }
-    val progress = remember(daysLeft, isOn) {
-        when {
-            !isOn || daysLeft == null || daysLeft <= 0 -> 0.05f
-            daysLeft >= 30 -> 1f
-            else -> (daysLeft / 30f).coerceIn(0.08f, 1f)
-        }
+
+    val validity = remember(
+        item.rechargedOn,
+        item.rechargedTime,
+        item.expiration,
+        item.time,
+        item.namebp,
+        planValidityLabel,
+        isOn,
+        isEn,
+        nowMs
+    ) {
+        computeServiceValidity(
+            rechargedOn = item.rechargedOn,
+            rechargedTime = item.rechargedTime,
+            expiration = item.expiration,
+            expirationTime = item.time,
+            validityText = planValidityLabel,
+            planName = item.namebp,
+            isOn = isOn,
+            isEn = isEn,
+            nowMs = nowMs
+        )
     }
+    val indicatorColor = validity.tone.toIndicatorColor()
 
     ElevatedCard(
         modifier = Modifier
@@ -706,7 +743,7 @@ private fun PrepaidServiceCard(
                 )
             }
 
-            // Baris 2: Paket + Harga + Sisa Hari
+            // Baris 2: Paket + Harga
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -728,14 +765,14 @@ private fun PrepaidServiceCard(
                 )
             }
 
-            // Baris 3: Progress Bar Masa Aktif + Info Jatuh Tempo & Metode
+            // Baris 3: Progress Bar Masa Aktif Proporsional + Info Jatuh Tempo & Sisa Waktu Adaptif
             LinearProgressIndicator(
-                progress = { progress },
+                progress = { validity.progress },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(5.dp)
                     .clip(RoundedCornerShape(50)),
-                color = if (isOn && (daysLeft == null || daysLeft > 3)) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                color = indicatorColor
             )
 
             Row(
@@ -751,13 +788,13 @@ private fun PrepaidServiceCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                if (daysLabel.isNotBlank()) {
+                if (validity.remainingLabel.isNotBlank()) {
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = daysLabel,
+                        text = validity.remainingLabel,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = if (isOn && (daysLeft == null || daysLeft > 3)) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                        color = indicatorColor
                     )
                 }
             }
